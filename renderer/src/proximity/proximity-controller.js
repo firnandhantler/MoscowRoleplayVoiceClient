@@ -4,7 +4,8 @@
  * Клиент не вычисляет расстояния и не решает, кого слышно. Он только:
  * - знает, находится ли игрок в игре (по данным сервера);
  * - создаёт или закрывает свой proximity Producer;
- * - показывает число слышимых игроков, которое посчитал сервер.
+ * - хранит список слышимых игроков с расстояниями, который посчитал сервер,
+ *   и передаёт его интерфейсу и аудиодвижку.
  */
 
 export class ProximityController {
@@ -25,6 +26,8 @@ export class ProximityController {
     this.stale = false;
     this.player = null;
     this.nearbyCount = 0;
+    /** @type {{robloxId: string, name: string, distance: number}[]} */
+    this.nearby = [];
     this.maxDistance = null;
     this.hysteresis = null;
     this.producerActive = false;
@@ -48,6 +51,7 @@ export class ProximityController {
 
     if (!this.inGame) {
       this.nearbyCount = 0;
+      this.nearby = [];
     }
 
     this.#emit();
@@ -68,10 +72,36 @@ export class ProximityController {
   }
 
   /**
-   * @param {number} count
+   * Применяет список слышимых соседей с сервера.
+   *
+   * @param {{nearbyCount?: number, nearby?: object[]}} state
    */
-  setNearbyCount(count) {
-    this.nearbyCount = Number.isFinite(count) ? Math.max(0, count) : 0;
+  setNearby(state) {
+    if (typeof state !== 'object' || state === null) {
+      return;
+    }
+
+    const nearby = [];
+
+    if (Array.isArray(state.nearby)) {
+      for (const item of state.nearby) {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          typeof item.robloxId === 'string' &&
+          Number.isFinite(item.distance)
+        ) {
+          nearby.push({
+            robloxId: item.robloxId,
+            name: typeof item.name === 'string' ? item.name : '',
+            distance: item.distance,
+          });
+        }
+      }
+    }
+
+    this.nearby = nearby;
+    this.nearbyCount = nearby.length;
     this.#emit();
   }
 
@@ -112,6 +142,7 @@ export class ProximityController {
     this.inGame = false;
     this.player = null;
     this.nearbyCount = 0;
+    this.nearby = [];
     this.producerActive = false;
     this.#emit();
   }
@@ -123,6 +154,7 @@ export class ProximityController {
       stale: this.stale,
       player: this.player,
       nearbyCount: this.nearbyCount,
+      nearby: this.nearby,
       maxDistance: this.maxDistance,
       hysteresis: this.hysteresis,
       producerActive: this.producerActive,

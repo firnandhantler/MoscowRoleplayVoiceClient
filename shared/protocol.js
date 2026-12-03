@@ -30,6 +30,11 @@ export const MAX_MESSAGE_BYTES = 16 * 1024;
 export const MAX_MESSAGE_ID_LENGTH = 64;
 export const MAX_NONCE_LENGTH = 64;
 export const MAX_IDENTIFIER_LENGTH = 64;
+export const MAX_RADIO_NAME_LENGTH = 64;
+export const MIN_COMBINED_SOURCES = 2;
+export const MAX_COMBINED_SOURCES = 4;
+/** Цвет рации в HUD: HEX-строка вида `#RRGGBB`. */
+export const RADIO_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 /** Типы сообщений, которые клиент может отправить серверу. */
 export const ClientMessageType = Object.freeze({
@@ -40,8 +45,12 @@ export const ClientMessageType = Object.freeze({
   VOICE_PRODUCE: 'client.voice.produce',
   VOICE_CLOSE_PRODUCER: 'client.voice.closeProducer',
   VOICE_SET_MUTED: 'client.voice.setMuted',
-  RADIO_JOIN: 'client.radio.join',
-  RADIO_LEAVE: 'client.radio.leave',
+  RADIO_SELECT: 'client.radio.select',
+  RADIO_LISTEN: 'client.radio.listen',
+  RADIO_CREATE_COMBINED: 'client.radio.createCombined',
+  RADIO_DELETE_COMBINED: 'client.radio.deleteCombined',
+  RADIO_SET_COLOR: 'client.radio.setColor',
+  RADIO_REFRESH: 'client.radio.refresh',
   RADIO_START_TRANSMISSION: 'client.radio.startTransmission',
   RADIO_STOP_TRANSMISSION: 'client.radio.stopTransmission',
 });
@@ -73,6 +82,7 @@ export const ServerMessageType = Object.freeze({
   VOICE_MUTED: 'server.voice.muted',
   RADIO_STATE: 'server.radio.state',
   RADIO_TRANSMISSION: 'server.radio.transmission',
+  RADIO_TONE: 'server.radio.tone',
   PROXIMITY_STATE: 'server.proximity.state',
   GAME_STATE: 'server.game.state',
 });
@@ -293,12 +303,84 @@ const DATA_VALIDATORS = new Map([
     },
   ],
   [
-    ClientMessageType.RADIO_JOIN,
+    ClientMessageType.RADIO_SELECT,
     (data, errors) => validateChannelId(data, errors),
   ],
   [
-    ClientMessageType.RADIO_LEAVE,
+    ClientMessageType.RADIO_LISTEN,
+    (data, errors) => {
+      if (!hasOnlyAllowedKeys(data, new Set(['channelId', 'listening']))) {
+        errors.push('Сообщение содержит недопустимые поля данных.');
+        return;
+      }
+
+      checkIdentifier(data.channelId, 'channelId', errors);
+
+      if (typeof data.listening !== 'boolean') {
+        errors.push('Поле listening должно быть boolean.');
+      }
+    },
+  ],
+  [
+    ClientMessageType.RADIO_CREATE_COMBINED,
+    (data, errors) => {
+      if (!hasOnlyAllowedKeys(data, new Set(['name', 'sourceIds', 'color']))) {
+        errors.push('Сообщение содержит недопустимые поля данных.');
+        return;
+      }
+
+      if (Object.hasOwn(data, 'name')) {
+        if (typeof data.name !== 'string' || data.name.length > MAX_RADIO_NAME_LENGTH) {
+          errors.push(`Поле name должно быть строкой до ${MAX_RADIO_NAME_LENGTH} символов.`);
+        }
+      }
+
+      if (Object.hasOwn(data, 'color') && !isRadioColor(data.color)) {
+        errors.push('Поле color должно быть цветом в формате #RRGGBB.');
+      }
+
+      if (
+        !Array.isArray(data.sourceIds) ||
+        data.sourceIds.length < MIN_COMBINED_SOURCES ||
+        data.sourceIds.length > MAX_COMBINED_SOURCES
+      ) {
+        errors.push(
+          `Поле sourceIds должно содержать от ${MIN_COMBINED_SOURCES} до ${MAX_COMBINED_SOURCES} идентификаторов.`,
+        );
+        return;
+      }
+
+      for (const sourceId of data.sourceIds) {
+        checkIdentifier(sourceId, 'sourceIds', errors);
+      }
+    },
+  ],
+  [
+    ClientMessageType.RADIO_DELETE_COMBINED,
     (data, errors) => validateChannelId(data, errors),
+  ],
+  [
+    ClientMessageType.RADIO_SET_COLOR,
+    (data, errors) => {
+      if (!hasOnlyAllowedKeys(data, new Set(['channelId', 'color']))) {
+        errors.push('Сообщение содержит недопустимые поля данных.');
+        return;
+      }
+
+      checkIdentifier(data.channelId, 'channelId', errors);
+
+      if (!isRadioColor(data.color)) {
+        errors.push('Поле color должно быть цветом в формате #RRGGBB.');
+      }
+    },
+  ],
+  [
+    ClientMessageType.RADIO_REFRESH,
+    (data, errors) => {
+      if (!hasOnlyAllowedKeys(data, new Set())) {
+        errors.push('Сообщение содержит недопустимые поля данных.');
+      }
+    },
   ],
   [
     ClientMessageType.RADIO_START_TRANSMISSION,
@@ -321,6 +403,16 @@ function validateChannelId(data, errors) {
   }
 
   checkIdentifier(data.channelId, 'channelId', errors);
+}
+
+/**
+ * Проверяет цвет рации в формате `#RRGGBB`.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isRadioColor(value) {
+  return typeof value === 'string' && RADIO_COLOR_PATTERN.test(value);
 }
 
 function validateData(type, data) {

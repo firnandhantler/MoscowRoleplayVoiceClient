@@ -51,6 +51,11 @@ let lastLevelUpdate = 0;
 let levelTimer = null;
 /** @type {object[]} */
 let pendingConsumers = [];
+/** @type {object|null} */
+let proximityUiState = null;
+/** @type {object|null} */
+let radioUiState = null;
+let hudUpdateTimer = null;
 
 /** Удерживается ли клавиша PTT близости прямо сейчас. */
 let proximityPttHeld = false;
@@ -108,6 +113,71 @@ function reportError(message, detail = null) {
 }
 
 /**
+ * Собирает данные для HUD: кто рядом, кто говорит в рацию и активная рация.
+ *
+ * Всё уже посчитано сервером и контроллерами — здесь только выборка полей.
+ *
+ * @returns {object}
+ */
+function buildHudContent() {
+  const radioState = radioUiState;
+  const radios = radioState?.radios ?? [];
+  const active = radios.find((entry) => entry.id === radioState?.activeId) ?? null;
+  const speakers = [];
+
+  if (radioState?.enabled === true) {
+    const seen = new Set();
+
+    for (const entry of radios) {
+      if (entry.listening !== true || !entry.speaker || typeof entry.speaker.userId !== 'string') {
+        continue;
+      }
+
+      const key = `${entry.id}:${entry.speaker.userId}`;
+
+      if (seen.has(key)) {
+        continue;
+      }
+
+      seen.add(key);
+      speakers.push({
+        name: entry.speaker.name ?? 'Говорит',
+        channelName: entry.name ?? '',
+        short: entry.short ?? '',
+        color: entry.color ?? null,
+      });
+    }
+  }
+
+  return {
+    inGame: proximityUiState?.inGame === true && proximityUiState?.stale !== true,
+    nearby: (proximityUiState?.nearby ?? []).map((item) => ({
+      name: item.name,
+      distance: item.distance,
+    })),
+    speakers,
+    pttActive: radioState?.transmitting === true,
+    currentRadio: active
+      ? { name: active.name, short: active.short, color: active.color }
+      : null,
+  };
+}
+
+/** Отправляет содержимое HUD главному процессу с небольшим объединением. */
+function scheduleHudUpdate() {
+  if (hudUpdateTimer !== null) {
+    return;
+  }
+
+  hudUpdateTimer = window.setTimeout(() => {
+    hudUpdateTimer = null;
+    void bridge.hud.update(buildHudContent()).catch(() => {
+      // HUD не критичен для голоса: ошибка окна не должна мешать связи.
+    });
+  }, 50);
+}
+
+/**
  * Применяет настройки к аудиодвижку.
  */
 function applyAudioSettings() {
@@ -119,6 +189,7 @@ function applyAudioSettings() {
 
   audio.setInputVolume(value.audio.inputGain);
   audio.setOutputVolume(value.audio.outputVolume);
+  audio.setEffectsVolume(value.audio.effectsVolume);
   audio.setMicMode(value.microphone.mode);
   audio.setIncomingDucking(value.microphone.duckProximityWhileRadio);
   audio.setOutgoingDucking(value.microphone.duckProximityWhileRadio);
@@ -283,7 +354,7 @@ async function handleServerMessage(message) {
       ui.setAuthStatus({ authenticated: true, user: currentUser });
       proximity.applyConfig(message.data?.voice?.proximity ?? {});
       radio.setSelfUserId(currentUser?.id ?? null);
-      radio.setState(message.data?.radio ?? { enabled: false, channels: [] });
+      radio.setState(message.data?.radio ?? { enabled: false });
       await proximity.applyGameState(message.data?.game ?? {});
       await startVoice(message.data);
 
@@ -296,12 +367,12 @@ async function handleServerMessage(message) {
     }
 
     case ServerMessageType.PROXIMITY_STATE: {
-      proximity.setNearbyCount(message.data?.nearbyCount ?? 0);
+      proximity.setNearby(message.data ?? {});
       break;
     }
 
     case ServerMessageType.RADIO_STATE: {
-      radio.setState(message.data ?? { enabled: false, channels: [] });
+      radio.setState(message.data ?? { enabled: false });
       break;
     }
 
@@ -313,6 +384,13 @@ async function handleServerMessage(message) {
       }
 
       radio.setTransmission(event);
+      break;
+    }
+
+    case ServerMessageType.RADIO_TONE: {
+      // Звук начала/конца передачи приходит отдельным событием и не входит
+      // в голосовой поток: так его слышат нужные клиенты без задержки.
+      audio.playRadioTone(message.data?.kind === 'start' ? 'start' : 'end');
       break;
     }
 
@@ -492,6 +570,58 @@ function updateLevelMeter(timestamp) {
 }
 
 /**
+ * Проверяет наличие обновления.
+ */
+async function checkForUpdates() {
+  try {
+    const state = await bridge.updates.check();
+    ui.setUpdateState(state);
+  } catch (err) {
+    reportError(errorMessage(err, 'Не удалось проверить обновления.'), err);
+  }
+}
+
+/**
+ * Скачивает доступное обновление.
+ */
+async function downloadUpdate() {
+  try {
+    const state = await bridge.updates.download();
+    ui.setUpdateState(state);
+
+    if (state.status === 'ready') {
+      ui.toast('Обновление скачано и проверено. Нажмите «Установить и перезапустить».', 'success');
+    } else if (state.status === 'error') {
+      ui.toast(state.message, 'error');
+    }
+  } catch (err) {
+    reportError(errorMessage(err, 'Не удалось скачать обновление.'), err);
+  }
+}
+
+/**
+ * Запускает установщик и закрывает приложение.
+ */
+async function installUpdate() {
+  try {
+    await bridge.updates.install();
+  } catch (err) {
+    reportError(errorMessage(err, 'Не удалось запустить установщик.'), err);
+  }
+}
+
+/**
+ * Открывает страницу релиза на GitHub.
+ */
+async function openReleasePage() {
+  try {
+    await bridge.updates.openRelease();
+  } catch (err) {
+    reportError(errorMessage(err, 'Не удалось открыть страницу релиза.'), err);
+  }
+}
+
+/**
  * Настраивает обработчики интерфейса.
  */
 function createUi() {
@@ -572,6 +702,22 @@ function createUi() {
       })();
     },
 
+    onUpdateCheck: () => {
+      void checkForUpdates();
+    },
+
+    onUpdateDownload: () => {
+      void downloadUpdate();
+    },
+
+    onUpdateInstall: () => {
+      void installUpdate();
+    },
+
+    onUpdateRelease: () => {
+      void openReleasePage();
+    },
+
     onMuteToggle: () => {
       void toggleMute();
     },
@@ -595,21 +741,42 @@ function createUi() {
       })();
     },
 
-    onJoinChannel: (channelId) => {
-      void radio.join(channelId).catch((err) => {
-        reportError(errorMessage(err, 'Не удалось войти в радиоканал.'), err);
-      });
+    onRadioSelect: (channelId) => {
+      void radio.select(channelId);
     },
 
-    onLeaveChannel: () => {
-      void radio.leave().catch((err) => {
-        reportError(errorMessage(err, 'Не удалось покинуть радиоканал.'), err);
-      });
+    onRadioNext: () => {
+      void radio.selectNext();
+    },
+
+    onRadioListen: (channelId, listening) => {
+      void radio.setListening(channelId, listening);
+    },
+
+    onRadioCreateCombined: (sourceIds, name) => {
+      void radio.createCombined(sourceIds, name);
+    },
+
+    onRadioDeleteCombined: (channelId) => {
+      void radio.deleteCombined(channelId);
+    },
+
+    onRadioSetColor: (channelId, color) => {
+      void radio.setColor(channelId, color);
+    },
+
+    onRadioRefresh: () => {
+      void radio.refresh();
     },
 
     onRadioPttStart: () => {
       if (muted) {
         ui.toast('Микрофон выключен.', 'error');
+        return;
+      }
+
+      if (radio.activeId === null) {
+        ui.toast('Нет доступной рации для передачи.', 'error');
         return;
       }
 
@@ -633,17 +800,8 @@ function createUi() {
       }
     },
 
-    onChannelHoldStart: () => {
-      if (muted) {
-        ui.toast('Микрофон выключен.', 'error');
-        return;
-      }
-
-      void radio.startTransmission();
-    },
-
-    onChannelHoldStop: () => {
-      void radio.stopTransmission();
+    onBugReportSubmit: async (report) => {
+      await bridge.bugs.submit(report);
     },
   });
 }
@@ -688,7 +846,21 @@ async function boot() {
   proximity = new ProximityController({
     voice,
     onUpdate: (state) => {
+      proximityUiState = state;
+
+      // Плавное затухание: сервер прислал расстояние до каждого слышимого
+      // игрока, аудиодвижок сам интерполирует громкость.
+      const distances = new Map();
+
+      for (const item of state.nearby ?? []) {
+        if (typeof item.robloxId === 'string' && Number.isFinite(item.distance)) {
+          distances.set(item.robloxId, item.distance);
+        }
+      }
+
+      audio.setProximityDistances(distances, state.maxDistance);
       ui?.setProximity(state);
+      scheduleHudUpdate();
     },
     onError: (error) => {
       ui?.toast(error.message, 'error');
@@ -699,7 +871,9 @@ async function boot() {
     signaling,
     audio,
     onUpdate: (state) => {
+      radioUiState = state;
       ui?.setRadio(state);
+      scheduleHudUpdate();
     },
     onError: (error) => {
       ui?.toast(error.message, 'error');
@@ -718,9 +892,27 @@ async function boot() {
 
   createUi();
 
+  bridge.events.onGlobalKey((event) => {
+    ui.handleGlobalKey(event);
+  });
+
+  bridge.events.onUpdateChanged((state) => {
+    ui.setUpdateState(state);
+  });
+
+  void bridge.updates
+    .state()
+    .then((state) => {
+      ui.setUpdateState(state);
+    })
+    .catch(() => {
+      // Состояние обновлений не критично для запуска голосового клиента.
+    });
+
   const [appInfo, config] = await Promise.all([bridge.getAppInfo(), bridge.getConfig()]);
 
   ui.setServerInfo({ serverUrl: config.serverUrl, version: appInfo.version });
+  ui.setBugReportEnabled(config.bugReportsEnabled === true);
 
   if (Array.isArray(config.warnings)) {
     for (const warning of config.warnings) {
@@ -738,6 +930,7 @@ async function boot() {
 
   bridge.events.onAuthChanged((status) => {
     ui.setAuthStatus(status);
+    ui.setBugReportEnabled(status.bugReportsEnabled === true);
 
     if (!status.authenticated) {
       ui.showLogin();
@@ -759,6 +952,7 @@ async function boot() {
   const status = await bridge.auth.status();
 
   ui.setAuthStatus(status);
+  ui.setBugReportEnabled(status.bugReportsEnabled === true);
 
   if (status.authenticated) {
     ui.showApp();

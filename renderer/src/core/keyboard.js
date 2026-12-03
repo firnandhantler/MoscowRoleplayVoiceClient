@@ -3,8 +3,11 @@
  *
  * Electron-акселераторы (например, `R`, `Control+Shift+R`) не совпадают
  * с `KeyboardEvent.code`, поэтому нужен явный перевод в обе стороны.
- * Формат хранения настроек — акселератор Electron, но сами клавиши
- * обрабатываются только внутри окна клиента: глобальный перехват не используется.
+ * Формат хранения настроек — акселератор Electron.
+ *
+ * В окне клиента клавиши приходят обычными `keydown`/`keyup`. Когда окно
+ * неактивно, главный процесс присылает такие же события из пассивного
+ * глобального перехвата — обработка остаётся общей.
  */
 
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
@@ -111,6 +114,35 @@ export function eventMatchesAccelerator(event, accelerator) {
   }
 
   const code = event.code ?? '';
+
+  if (/^[A-Z]$/.test(parsed.key)) {
+    return code === `Key${parsed.key}`;
+  }
+
+  if (/^[0-9]$/.test(parsed.key)) {
+    return code === `Digit${parsed.key}` || code === `Numpad${parsed.key}`;
+  }
+
+  return code === parsed.key;
+}
+
+/**
+ * Проверяет только клавишу, без модификаторов.
+ *
+ * Нужно для отпускания PTT: если пользователь нажал модификатор уже после
+ * PTT-клавиши, обычное сравнение с акселератором не совпадёт и передача
+ * зависла бы. Отпускание всегда относится к той же физической клавише.
+ *
+ * @param {string} code
+ * @param {string} accelerator
+ * @returns {boolean}
+ */
+export function codeMatchesAccelerator(code, accelerator) {
+  const parsed = parseAccelerator(accelerator);
+
+  if (parsed === null) {
+    return false;
+  }
 
   if (/^[A-Z]$/.test(parsed.key)) {
     return code === `Key${parsed.key}`;

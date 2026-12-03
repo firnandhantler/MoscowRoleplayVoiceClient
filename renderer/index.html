@@ -15,10 +15,7 @@
       <header class="topbar">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">MR</div>
-          <div>
-            <p class="brand-title">MoscowRoleplay Voice</p>
-            <p class="brand-subtitle">Голосовая связь Roblox ER:LC</p>
-          </div>
+          <span class="brand-title">MoscowRoleplay Voice</span>
         </div>
 
         <div class="topbar-right">
@@ -27,7 +24,46 @@
             <span id="user-name" class="user-name">—</span>
             <span id="user-roblox" class="user-roblox">Roblox не привязан</span>
           </div>
-          <button id="btn-logout" class="btn btn--ghost hidden" type="button">Выйти</button>
+          <button
+            id="btn-settings"
+            class="icon-btn hidden"
+            type="button"
+            title="Настройки"
+            aria-label="Настройки"
+          >
+            ⚙
+          </button>
+          <button
+            id="btn-bug-report"
+            class="icon-btn hidden"
+            type="button"
+            title="Сообщить об ошибке"
+            aria-label="Сообщить об ошибке"
+          >
+            <!-- Минималистичный серый жук в стиле остальных иконок. -->
+            <svg
+              class="icon-glyph"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="12" cy="7.1" r="2.2" />
+              <ellipse cx="12" cy="15.4" rx="4.3" ry="5" />
+              <path d="M12 10.6v9.8" />
+              <path d="M10.2 5.6 9.6 3.5M13.8 5.6 14.4 3.5" />
+              <path d="M7.9 12.2H4.7M16.1 12.2h3.2" />
+              <path d="M7.7 15.4H4.3M16.3 15.4h3.4" />
+              <path d="M8.6 18.4 6.4 20.2M15.4 18.4 17.6 20.2" />
+            </svg>
+          </button>
+          <button id="btn-logout" class="btn btn--ghost btn--small hidden" type="button">
+            Выйти
+          </button>
         </div>
       </header>
 
@@ -35,11 +71,10 @@
         <section id="view-login" class="view">
           <div class="login-card">
             <p class="eyebrow">Авторизация</p>
-            <h1>Подключение к голосу MoscowRoleplay</h1>
+            <h1>Голос MoscowRoleplay</h1>
             <p class="muted">
-              Вход выполняется через Discord. Сервер проверит вашу учётную запись,
-              найдёт привязку Roblox через ER:LC Россия и подключит клиент к голосовой
-              системе игрового сервера ER:LC.
+              Вход через Discord. Сервер проверит учётную запись, найдёт привязку Roblox
+              через ER:LC Россия и подключит голос к игровому серверу.
             </p>
 
             <button id="btn-login" class="btn btn--primary btn--large" type="button">
@@ -49,163 +84,386 @@
             <p id="login-error" class="form-error hidden" role="alert"></p>
 
             <ol class="steps">
-              <li>Откроется браузер по умолчанию со страницей входа Discord.</li>
-              <li>После входа вернитесь в приложение — оно завершит подключение само.</li>
-              <li>Проверка привязки Roblox на сервере и канал голоса по близости.</li>
+              <li>Откроется браузер со страницей входа Discord.</li>
+              <li>После входа вернитесь в приложение — подключение завершится само.</li>
+              <li>Рации выдаются автоматически по вашим ролям на сервере.</li>
             </ol>
 
             <p class="hint">
-              Клиент не хранит пароли и не получает токены Discord.
-              Если браузер не открылся, проверьте настройки браузера по умолчанию.
+              Клиент не хранит пароли и не получает токены Discord. Если браузер не
+              открылся, проверьте программу по умолчанию.
             </p>
           </div>
         </section>
 
         <section id="view-app" class="view hidden">
-          <div class="layout">
-            <div class="column">
-              <article class="card">
-                <header class="card-head">
-                  <h2>Голос по близости</h2>
-                  <span id="proximity-badge" class="badge badge--muted">Нет данных</span>
-                </header>
-
-                <p id="proximity-text" class="muted">
-                  Ожидание данных игрового сервера.
-                </p>
-
-                <div class="stats">
-                  <div class="stat">
-                    <span id="nearby-count" class="stat-value">0</span>
-                    <span class="stat-label">игроков слышно</span>
-                  </div>
-                  <div class="stat">
-                    <span id="distance-value" class="stat-value">—</span>
-                    <span class="stat-label">радиус слышимости</span>
-                  </div>
+          <div class="stage">
+            <article class="card card--radio">
+              <header class="card-head">
+                <h2>Рация</h2>
+                <div class="card-head-actions">
+                  <span id="radio-badge" class="badge badge--muted">—</span>
+                  <button
+                    id="btn-radio-refresh"
+                    class="icon-btn icon-btn--small"
+                    type="button"
+                    title="Обновить доступ к рациям"
+                    aria-label="Обновить доступ к рациям"
+                  >
+                    ↻
+                  </button>
                 </div>
+              </header>
 
-                <dl id="player-info" class="kv"></dl>
-              </article>
+              <div id="radio-slots" class="radio-slots"></div>
 
-              <article class="card">
-                <header class="card-head">
-                  <h2>Радиосвязь</h2>
-                  <span id="radio-badge" class="badge badge--muted">Не в канале</span>
-                </header>
+              <p id="radio-hint" class="radio-hint muted">
+                Рации появятся после проверки ролей Discord.
+              </p>
 
-                <p id="radio-hint" class="muted">Выберите радиоканал, чтобы принимать и передавать.</p>
+              <div id="radio-color-row" class="radio-color hidden">
+                <label for="radio-color">Цвет активной рации в HUD</label>
+                <input id="radio-color" type="color" value="#4C8DFF" />
+              </div>
 
-                <ul id="channel-list" class="channel-list"></ul>
+              <div id="radio-dispatcher" class="subpanel hidden">
+                <p class="subpanel-title">Прослушивание</p>
+                <div id="listen-list" class="listen-list"></div>
+              </div>
 
-                <div id="radio-transmission" class="tx hidden">
-                  <span class="tx-dot" aria-hidden="true"></span>
-                  <span id="tx-text">Передача</span>
+              <div id="radio-combined" class="subpanel hidden">
+                <p class="subpanel-title">Смежная рация</p>
+                <div id="combined-sources" class="listen-list"></div>
+                <div class="inline-form">
+                  <input
+                    id="combined-name"
+                    type="text"
+                    maxlength="64"
+                    autocomplete="off"
+                    placeholder="Название, необязательно"
+                  />
+                  <button id="btn-create-combined" class="btn btn--small btn--primary" type="button">
+                    Создать
+                  </button>
                 </div>
-              </article>
-            </div>
+                <div id="combined-owned" class="owned-list"></div>
+              </div>
 
-            <div class="column">
-              <article class="card">
-                <header class="card-head">
-                  <h2>Микрофон</h2>
-                  <span id="mic-badge" class="badge badge--ok">Активен</span>
-                </header>
+              <div id="radio-transmission" class="tx hidden">
+                <span class="tx-dot" aria-hidden="true"></span>
+                <span id="tx-text">Передача</span>
+              </div>
+            </article>
 
-                <div class="meter" aria-hidden="true">
-                  <div id="mic-meter" class="meter-fill"></div>
+            <article class="card card--proximity">
+              <header class="card-head">
+                <h2>Окружение</h2>
+                <span id="proximity-badge" class="badge badge--muted">Нет данных</span>
+              </header>
+
+              <p id="proximity-text" class="muted">Ожидание данных игрового сервера.</p>
+
+              <div class="stats">
+                <div class="stat">
+                  <span id="nearby-count" class="stat-value">0</span>
+                  <span class="stat-label">рядом игроков</span>
                 </div>
-
-                <button id="btn-mute" class="btn btn--wide btn--danger" type="button">
-                  Выключить микрофон
-                </button>
-
-                <label class="field">
-                  <span>Устройство ввода</span>
-                  <select id="select-input"></select>
-                </label>
-
-                <label class="field">
-                  <span>Режим микрофона</span>
-                  <select id="select-mic-mode">
-                    <option value="open">Открытый микрофон</option>
-                    <option value="pushToTalk">Push-to-Talk</option>
-                  </select>
-                </label>
-
-                <p id="ptt-hint" class="hint hidden"></p>
-              </article>
-
-              <article class="card">
-                <header class="card-head">
-                  <h2>Настройки</h2>
-                  <button id="btn-reset" class="btn btn--ghost btn--small" type="button">Сбросить</button>
-                </header>
-
-                <label class="field">
-                  <span>Устройство вывода</span>
-                  <select id="select-output"></select>
-                </label>
-
-                <label class="field">
-                  <span>Громкость входящего голоса <output id="out-volume-value">100%</output></span>
-                  <input id="range-volume" type="range" min="0" max="100" step="1" />
-                </label>
-
-                <label class="field">
-                  <span>Усиление микрофона <output id="out-gain-value">100%</output></span>
-                  <input id="range-gain" type="range" min="0" max="200" step="5" />
-                </label>
-
-                <div class="checks">
-                  <label><input id="chk-echo" type="checkbox" /> Эхоподавление</label>
-                  <label><input id="chk-noise" type="checkbox" /> Шумоподавление</label>
-                  <label><input id="chk-agc" type="checkbox" /> Автогромкость</label>
-                  <label><input id="chk-duck" type="checkbox" /> Приглушать окружение при радио</label>
+                <div class="stat">
+                  <span id="distance-value" class="stat-value">—</span>
+                  <span class="stat-label">радиус</span>
                 </div>
+              </div>
 
-                <div class="keys">
-                  <div class="key-row">
-                    <span>Радио</span>
-                    <button id="btn-key-radio" class="key-btn" type="button">R</button>
-                  </div>
-                  <div class="key-row">
-                    <span>Proximity</span>
-                    <button id="btn-key-proximity" class="key-btn" type="button">V</button>
-                  </div>
-                </div>
-
-                <p class="hint">
-                  Клавиши работают, когда окно клиента активно. Клиент не перехватывает
-                  клавиатуру других приложений, поэтому набор текста в игре не ломается.
-                </p>
-              </article>
-
-              <article class="card card--compact">
-                <header class="card-head">
-                  <h2>Соединение</h2>
-                  <button id="btn-reconnect" class="btn btn--ghost btn--small" type="button">Переподключить</button>
-                </header>
-
-                <dl class="kv">
-                  <dt>Сервер</dt>
-                  <dd id="server-url">—</dd>
-                  <dt>Состояние</dt>
-                  <dd id="signal-state">—</dd>
-                  <dt>Версия</dt>
-                  <dd id="app-version">—</dd>
-                </dl>
-
-                <button id="btn-relink" class="btn btn--ghost btn--small" type="button">
-                  Проверить привязку Roblox
-                </button>
-              </article>
-            </div>
+              <dl id="player-info" class="kv"></dl>
+            </article>
           </div>
+
+          <footer class="dock">
+            <div class="dock-mic">
+              <span id="mic-badge" class="badge badge--ok">Активен</span>
+              <div class="meter" aria-hidden="true">
+                <div id="mic-meter" class="meter-fill"></div>
+              </div>
+            </div>
+
+            <button id="btn-mute" class="btn btn--small btn--danger" type="button">
+              Выключить микрофон
+            </button>
+
+            <button id="btn-transmit" class="btn btn--small btn--primary" type="button">
+              Передача
+            </button>
+
+            <div id="ptt-hint" class="dock-hint">
+              <span class="dock-key" title="Радио">
+                <img class="dock-key-icon" src="assets/icons/radio.png" alt="" />
+                <kbd id="hint-key-radio">F</kbd>
+              </span>
+              <span id="hint-switch" class="dock-key" title="Смена рации">
+                <img class="dock-key-icon" src="assets/icons/radio-switch.png" alt="" />
+                <kbd id="hint-key-switch">J</kbd>
+              </span>
+              <span id="hint-proximity" class="dock-key hidden" title="Окружение">
+                <img class="dock-key-icon" src="assets/icons/proximity.png" alt="" />
+                <kbd id="hint-key-proximity">V</kbd>
+              </span>
+            </div>
+          </footer>
         </section>
       </main>
 
       <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+    </div>
+
+    <div
+      id="settings-overlay"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+    >
+      <div class="settings-panel">
+        <header class="settings-head">
+          <h2 id="settings-title">Настройки</h2>
+          <button
+            id="btn-settings-close"
+            class="icon-btn"
+            type="button"
+            title="Закрыть"
+            aria-label="Закрыть"
+          >
+            ✕
+          </button>
+        </header>
+
+        <div class="settings-body">
+          <section class="settings-section">
+            <h3>Микрофон</h3>
+
+            <label class="field">
+              <span>Устройство ввода</span>
+              <select id="select-input"></select>
+            </label>
+
+            <label class="field">
+              <span>Режим</span>
+              <select id="select-mic-mode">
+                <option value="open">Открытый микрофон</option>
+                <option value="pushToTalk">Push-to-Talk</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Усиление микрофона <output id="out-gain-value">100%</output></span>
+              <input id="range-gain" type="range" min="0" max="200" step="5" />
+            </label>
+          </section>
+
+          <section class="settings-section">
+            <h3>Звук</h3>
+
+            <label class="field">
+              <span>Устройство вывода</span>
+              <select id="select-output"></select>
+            </label>
+
+            <label class="field">
+              <span>Громкость входящего голоса <output id="out-volume-value">100%</output></span>
+              <input id="range-volume" type="range" min="0" max="100" step="1" />
+            </label>
+
+            <label class="field">
+              <span>Громкость звуков рации <output id="out-effects-value">60%</output></span>
+              <input id="range-effects" type="range" min="0" max="100" step="1" />
+            </label>
+
+            <div class="checks">
+              <label><input id="chk-echo" type="checkbox" /> Эхоподавление</label>
+              <label><input id="chk-noise" type="checkbox" /> Шумоподавление</label>
+              <label><input id="chk-agc" type="checkbox" /> Автогромкость</label>
+              <label><input id="chk-duck" type="checkbox" /> Приглушать окружение при радио</label>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>Клавиши</h3>
+
+            <div class="keys">
+              <div class="key-row">
+                <span>Радио</span>
+                <button id="btn-key-radio" class="key-btn" type="button">F</button>
+              </div>
+              <div class="key-row">
+                <span>Следующая рация</span>
+                <button id="btn-key-switch" class="key-btn" type="button">J</button>
+              </div>
+              <div class="key-row">
+                <span>Окружение</span>
+                <button id="btn-key-proximity" class="key-btn" type="button">V</button>
+              </div>
+            </div>
+
+            <p class="hint">
+              Нажмите на клавишу, чтобы назначить другую. Формат: буква, цифра
+              или F1–F24, при необходимости с модификатором (Ctrl, Alt, Shift).
+            </p>
+          </section>
+
+          <section class="settings-section">
+            <h3>Клавиши вне окна и HUD</h3>
+
+            <div class="checks">
+              <label>
+                <input id="chk-global-keys" type="checkbox" />
+                PTT работает, когда активно другое приложение (Roblox)
+              </label>
+              <label><input id="chk-hud-enabled" type="checkbox" /> Показывать HUD</label>
+              <label><input id="chk-hud-only-roblox" type="checkbox" /> Только поверх Roblox</label>
+              <label><input id="chk-hud-nearby" type="checkbox" /> Ники игроков рядом</label>
+              <label><input id="chk-hud-radio" type="checkbox" /> Кто говорит в рацию</label>
+              <label><input id="chk-hud-current" type="checkbox" /> Активная рация снизу справа</label>
+            </div>
+
+            <p class="hint">
+              Глобальный перехват пассивный: клавиша срабатывает как PTT, но
+              по-прежнему печатается в игре и других приложениях. HUD появляется
+              только на сервере ER:LC и не перехватывает мышь.
+            </p>
+
+            <label class="field">
+              <span>Масштаб HUD <output id="out-hud-scale">100%</output></span>
+              <input id="range-hud-scale" type="range" min="70" max="180" step="5" />
+            </label>
+
+            <label class="field">
+              <span>Прозрачность HUD <output id="out-hud-opacity">92%</output></span>
+              <input id="range-hud-opacity" type="range" min="30" max="100" step="1" />
+            </label>
+          </section>
+
+          <section class="settings-section">
+            <h3>Соединение</h3>
+
+            <dl class="kv">
+              <dt>Сервер</dt>
+              <dd id="server-url">—</dd>
+              <dt>Состояние</dt>
+              <dd id="signal-state">—</dd>
+              <dt>Версия</dt>
+              <dd id="app-version">—</dd>
+            </dl>
+
+            <div class="inline-actions">
+              <button id="btn-reconnect" class="btn btn--small" type="button">
+                Переподключить
+              </button>
+              <button id="btn-relink" class="btn btn--ghost btn--small" type="button">
+                Проверить привязку Roblox
+              </button>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>Обновления</h3>
+
+            <div class="update-head">
+              <span id="update-badge" class="badge badge--muted">Не проверялось</span>
+              <span id="update-text" class="muted">Проверьте наличие новой версии.</span>
+            </div>
+
+            <div id="update-progress" class="meter hidden" aria-hidden="true">
+              <div id="update-progress-fill" class="meter-fill"></div>
+            </div>
+
+            <div class="inline-actions">
+              <button id="btn-update-check" class="btn btn--ghost btn--small" type="button">
+                Проверить обновления
+              </button>
+              <button id="btn-update-action" class="btn btn--primary btn--small hidden" type="button">
+                Скачать обновление
+              </button>
+              <button id="btn-update-release" class="btn btn--ghost btn--small hidden" type="button">
+                Открыть GitHub
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <footer class="settings-foot">
+          <button id="btn-reset" class="btn btn--ghost btn--small" type="button">
+            Сбросить настройки
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <div
+      id="bug-report-overlay"
+      class="overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="bug-report-title"
+    >
+      <div class="settings-panel">
+        <header class="settings-head">
+          <h2 id="bug-report-title">Сообщить об ошибке</h2>
+          <button
+            id="btn-bug-close"
+            class="icon-btn"
+            type="button"
+            title="Закрыть"
+            aria-label="Закрыть"
+          >
+            ✕
+          </button>
+        </header>
+
+        <div class="settings-body">
+          <p id="bug-account" class="bug-account muted">
+            Войдите через Discord, чтобы отправить отчёт.
+          </p>
+
+          <p id="bug-report-hint" class="hint hidden"></p>
+
+          <label class="field">
+            <span>Раздел</span>
+            <select id="bug-section">
+              <option value="web">Веб-интерфейс</option>
+              <option value="voice">Войс</option>
+              <option value="typo">Опечатка</option>
+              <option value="broken">Неработающие функции</option>
+              <option value="other">Другое</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Что не так?</span>
+            <textarea
+              id="bug-description"
+              class="text-area"
+              rows="8"
+              maxlength="4000"
+              placeholder="Опишите проблему: что вы делали, что ожидали и что произошло."
+            ></textarea>
+          </label>
+
+          <p class="hint">
+            Отчёт привязывается к вашему Discord-аккаунту и текущей версии
+            клиента. Не указывайте пароли, токены и другие секреты.
+          </p>
+
+          <p id="bug-error" class="form-error hidden" role="alert"></p>
+        </div>
+
+        <footer class="settings-foot">
+          <button id="btn-bug-cancel" class="btn btn--ghost btn--small" type="button">
+            Отмена
+          </button>
+          <button id="btn-bug-submit" class="btn btn--primary btn--small" type="button">
+            Отправить
+          </button>
+        </footer>
+      </div>
     </div>
 
     <script src="dist/app.js"></script>

@@ -7,7 +7,8 @@
  * и сохраняет:
  * - assets/icon.png — 512×512 RGBA;
  * - assets/icon.ico — 256×256 в формате ICO с PNG-содержимым (поддерживается
- *   Windows Vista и новее, electron-builder принимает такой файл).
+ *   Windows Vista и новее, electron-builder принимает такой файл);
+ * - assets/tray.png — 32×32 RGBA для значка в системном трее Windows.
  *
  * Запуск: npm run icon
  */
@@ -265,11 +266,13 @@ function main() {
 
   const png512 = encodePng(512, 512, renderIcon(512));
   const png256 = encodePng(256, 256, renderIcon(256));
+  const pngTray = encodePng(32, 32, renderIcon(32));
 
   fs.writeFileSync(path.join(OUTPUT_DIR, 'icon.png'), png512);
   fs.writeFileSync(path.join(OUTPUT_DIR, 'icon.ico'), createIco(png256, 256));
+  fs.writeFileSync(path.join(OUTPUT_DIR, 'tray.png'), pngTray);
 
-  console.log('Иконка создана: assets/icon.png (512×512) и assets/icon.ico (256×256).');
+  console.log('Иконки созданы: assets/icon.png (512×512), assets/icon.ico (256×256) и assets/tray.png (32×32).');
 }
 
 main();

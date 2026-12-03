@@ -1,6 +1,6 @@
 {
   "name": "@moscowroleplay/voice-client",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "private": true,
   "description": "Windows-клиент MoscowRoleplay Voice на Electron: Discord-вход, proximity voice и радио через mediasoup",
   "author": "MoscowRoleplay",
@@ -11,7 +11,8 @@
   "scripts": {
     "icon": "node scripts/generate-icon.js",
     "build:renderer": "esbuild renderer/src/main.js --bundle --format=iife --platform=browser --target=chrome120 --outfile=renderer/dist/app.js --log-level=warning",
-    "build": "npm run icon && npm run build:renderer",
+    "build:hud": "esbuild renderer/src/hud/main.js --bundle --format=iife --platform=browser --target=chrome120 --outfile=renderer/dist/hud.js --log-level=warning",
+    "build": "npm run icon && npm run build:renderer && npm run build:hud",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron .",
     "pack": "npm run build && electron-builder --win --dir",
@@ -21,6 +22,7 @@
   },
   "dependencies": {
     "mediasoup-client": "3.26.0",
+    "uiohook-napi": "1.5.5",
     "ws": "8.22.2"
   },
   "devDependencies": {
@@ -32,6 +34,7 @@
     "appId": "com.moscowroleplay.voice",
     "productName": "MoscowRoleplay Voice",
     "copyright": "MoscowRoleplay",
+    "npmRebuild": false,
     "directories": {
       "output": "release",
       "buildResources": "assets"
@@ -40,10 +43,20 @@
       "electron/**/*",
       "renderer/index.html",
       "renderer/styles.css",
+      "renderer/hud.html",
+      "renderer/hud.css",
+      "renderer/assets/**/*",
       "renderer/dist/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "node_modules/uiohook-napi/**"
+    ],
     "extraResources": [
+      {
+        "from": "assets/tray.png",
+        "to": "assets/tray.png"
+      },
       {
         "from": "client-config.json",
         "to": "client-config.json"

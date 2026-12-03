@@ -9,10 +9,15 @@
  *   (renderer токена не получает);
  * - WebSocket-соединение с сервером и автопереподключение;
  * - пользовательские настройки;
+ * - глобальный пассивный перехват PTT-клавиш (клавиша при этом доходит
+ *   до активного приложения);
+ * - HUD поверх Roblox по прямоугольнику активного окна игры;
+ * - значок в системном трее Windows: окно можно свернуть в трей, а из меню
+ *   значка — открыть его снова или полностью закрыть приложение;
  * - IPC-интерфейс с жёстким whitelist действий.
  *
- * Клиент не перехватывает клавиши других приложений: глобальные горячие клавиши
- * не регистрируются, поэтому набор текста в игре и чате не ломается.
+ * Клиент не блокирует клавиатуру других приложений: uiohook только слушает
+ * события, а HUD не забирает фокус и не перехватывает мышь.
  *
  * Голос (mediasoup-client, Web Audio) работает в renderer — там есть WebRTC
  * и доступ к микрофону.
@@ -20,12 +25,17 @@
 
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage } = require('electron');
 
 const { loadClientConfig } = require('./config');
 const { AuthManager } = require('./auth');
 const { SettingsStore } = require('./settings');
 const { SignalingClient, SignalingState } = require('./signaling');
+const { UpdateManager } = require('./updater');
+const { GlobalKeys } = require('./global-keys');
+const { WindowTracker } = require('./window-tracker');
+const { HudOverlay } = require('./hud');
+const { BugReportService } = require('./bug-report');
 
 app.enableSandbox();
 app.setName('MoscowRoleplay Voice');
@@ -48,12 +58,42 @@ const rendererEntryUrl = pathToFileURL(rendererEntryPath).href;
 
 /** @type {BrowserWindow|null} */
 let mainWindow = null;
+/** @type {Tray|null} */
+let tray = null;
+/**
+ * Признак того, что приложение завершается по-настоящему.
+ *
+ * Пока флаг снят, закрытие окна лишь скрывает его в трей: голосовой чат
+ * продолжает работать во время игры. Полное завершение выполняется только
+ * через меню значка или системный запрос завершения.
+ */
+let isQuitting = false;
 /** @type {AuthManager|null} */
 let auth = null;
 /** @type {SettingsStore|null} */
 let settings = null;
 /** @type {SignalingClient|null} */
 let signaling = null;
+/** @type {UpdateManager|null} */
+let updater = null;
+/** @type {GlobalKeys|null} */
+let globalKeys = null;
+/** @type {WindowTracker|null} */
+let windowTracker = null;
+/** @type {HudOverlay|null} */
+let hud = null;
+/** @type {BugReportService|null} */
+let bugReports = null;
+/**
+ * Клавиши, нажатие которых уже отправлено в renderer из глобального перехвата.
+ *
+ * Нужны, чтобы отпускание всегда дошло до renderer, даже если фокус
+ * переключился на окно клиента между нажатием и отпусканием: иначе передача
+ * могла бы «зависнуть».
+ *
+ * @type {Set<string>}
+ */
+const forwardedGlobalKeys = new Set();
 /** @type {ReturnType<typeof loadClientConfig>|null} */
 let clientConfig = null;
 
@@ -119,10 +159,10 @@ function handleIpc(name, handler) {
  */
 function createWindow() {
   const window = new BrowserWindow({
-    width: 1120,
-    height: 760,
-    minWidth: 880,
-    minHeight: 600,
+    width: 920,
+    height: 620,
+    minWidth: 760,
+    minHeight: 520,
     show: false,
     title: 'MoscowRoleplay Voice',
     backgroundColor: '#0b1118',
@@ -160,8 +200,32 @@ function createWindow() {
     event.preventDefault();
   });
 
+  // После загрузки интерфейса один раз проверяем обновления. В режиме
+  // разработки проверка не выполняется: обновлять нечего.
+  window.webContents.once('did-finish-load', () => {
+    if (!app.isPackaged || updater === null) {
+      return;
+    }
+
+    setTimeout(() => {
+      void updater.check();
+    }, 1_500);
+  });
+
   window.once('ready-to-show', () => {
     window.show();
+  });
+
+  // Кнопка закрытия окна сворачивает приложение в трей: голосовой чат должен
+  // продолжать работать во время игры. Полный выход выполняется из меню
+  // значка трея.
+  window.on('close', (event) => {
+    if (isQuitting) {
+      return;
+    }
+
+    event.preventDefault();
+    window.hide();
   });
 
   window.on('closed', () => {
@@ -171,6 +235,79 @@ function createWindow() {
   });
 
   void window.loadFile(rendererEntryPath);
+}
+
+/**
+ * Возвращает путь к значку трея.
+ *
+ * В установленном приложении файл лежит рядом с asar в `resources/assets`,
+ * в режиме разработки — в папке `app/assets`.
+ *
+ * @returns {string}
+ */
+function getTrayIconPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'assets', 'tray.png');
+  }
+
+  return path.join(__dirname, '..', 'assets', 'tray.png');
+}
+
+/**
+ * Показывает главное окно, при необходимости создавая его заново.
+ */
+function showMainWindow() {
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/**
+ * Полностью завершает приложение.
+ *
+ * Отдельная функция нужна, чтобы обработчик закрытия окна отличал
+ * сворачивание в трей от реального выхода.
+ */
+function quitApplication() {
+  isQuitting = true;
+  app.quit();
+}
+
+/**
+ * Создаёт значок в системном трее Windows.
+ *
+ * Пользователь может свернуть окно в трей, открыть его снова или закрыть
+ * приложение. Windows по умолчанию помещает новый значок в область
+ * «Отображать скрытые значки».
+ */
+function createTray() {
+  const iconPath = getTrayIconPath();
+  const icon = nativeImage.createFromPath(iconPath);
+
+  if (icon.isEmpty()) {
+    console.error('Не удалось загрузить значок трея:', iconPath);
+    return;
+  }
+
+  tray = new Tray(icon);
+  tray.setToolTip('MoscowRoleplay Voice');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Открыть MoscowRoleplay Voice', click: showMainWindow },
+      { type: 'separator' },
+      { label: 'Закрыть приложение', click: quitApplication },
+    ]),
+  );
+
+  tray.on('click', showMainWindow);
 }
 
 /**
@@ -211,6 +348,9 @@ function registerIpc() {
   handleIpc('app:get-config', () => ({
     serverUrl: clientConfig.serverUrl,
     wsPath: clientConfig.wsPath,
+    // Итоговое состояние приходит с сервером в статусе авторизации:
+    // сервер знает, настроена ли запись в Google Таблицу.
+    bugReportsEnabled: false,
     source: clientConfig.source,
     warnings: clientConfig.warnings,
   }));
@@ -221,6 +361,7 @@ function registerIpc() {
     const updated = settings.update(patch);
 
     sendToRenderer('settings:changed', updated);
+    hud?.refresh();
 
     return { settings: updated };
   });
@@ -229,6 +370,7 @@ function registerIpc() {
     const updated = settings.reset();
 
     sendToRenderer('settings:changed', updated);
+    hud?.refresh();
 
     return { settings: updated };
   });
@@ -273,6 +415,26 @@ function registerIpc() {
 
     return { ok: true };
   });
+
+  handleIpc('update:state', () => updater.getState());
+
+  handleIpc('update:check', () => updater.check());
+
+  handleIpc('update:download', () => updater.download());
+
+  handleIpc('update:install', () => updater.install());
+
+  handleIpc('update:open-release', async () => {
+    await updater.openReleasePage();
+    return { ok: true };
+  });
+
+  handleIpc('hud:update', (_event, content) => {
+    hud?.setContent(content);
+    return { ok: true };
+  });
+
+  handleIpc('bug-report:submit', (_event, report) => bugReports.submit(report));
 }
 
 /**
@@ -290,6 +452,12 @@ function createServices() {
     },
   });
 
+  bugReports = new BugReportService({
+    serverUrl: clientConfig.serverUrl,
+    getToken: () => auth.getToken(),
+    appVersion: app.getVersion(),
+  });
+
   signaling = new SignalingClient({
     getWsUrl: () => clientConfig.wsUrl,
     getToken: () => auth.getToken(),
@@ -302,6 +470,13 @@ function createServices() {
     },
     onMessage: (message) => {
       sendToRenderer('signal:message', message);
+    },
+  });
+
+  updater = new UpdateManager({
+    currentVersion: app.getVersion(),
+    onState: (state) => {
+      sendToRenderer('update:state', state);
     },
   });
 }
@@ -321,9 +496,54 @@ async function bootstrap() {
 
   createServices();
   configurePermissions();
+
+  hud = new HudOverlay({ settings });
+  hud.create();
+
+  windowTracker = new WindowTracker();
+  windowTracker.on('update', (state) => {
+    hud.setTracker(state);
+  });
+  windowTracker.start();
+
+  globalKeys = new GlobalKeys();
+  globalKeys.start((event) => {
+    if (settings.get().ptt.globalKeys !== true) {
+      return;
+    }
+
+    const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused();
+
+    if (event.action === 'up') {
+      // Если нажатие пришло из глобального перехвата, отпускание нужно
+      // отправить даже при активном окне клиента — иначе PTT не завершится.
+      if (forwardedGlobalKeys.delete(event.code)) {
+        sendToRenderer('keys:global', event);
+        return;
+      }
+
+      if (focused) {
+        return;
+      }
+
+      sendToRenderer('keys:global', event);
+      return;
+    }
+
+    // Когда окно клиента активно, те же клавиши приходят обычным
+    // keydown/keyup. Не обрабатываем их дважды.
+    if (focused) {
+      return;
+    }
+
+    forwardedGlobalKeys.add(event.code);
+    sendToRenderer('keys:global', event);
+  });
+
   registerIpc();
 
   createWindow();
+  createTray();
 
   const status = await auth.restore();
 
@@ -333,9 +553,7 @@ async function bootstrap() {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    showMainWindow();
   });
 }
 
@@ -346,13 +564,7 @@ if (!hasSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow !== null) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(bootstrap).catch((err) => {
@@ -363,13 +575,27 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform === 'darwin') {
+    return;
+  }
+
+  // При работающем трее приложение остаётся доступным без окна.
+  // Если трей не создался, закрытие последнего окна завершает процесс,
+  // чтобы не оставить невидимое приложение.
+  if (tray === null || isQuitting) {
     app.quit();
   }
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  forwardedGlobalKeys.clear();
+  globalKeys?.stop();
+  windowTracker?.stop();
+  hud?.close();
   signaling?.dispose();
+  tray?.destroy();
+  tray = null;
 });
 
 process.on('uncaughtException', (err) => {

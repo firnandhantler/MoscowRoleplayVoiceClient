@@ -1,0 +1,274 @@
+/*
+ * Стили HUD поверх Roblox.
+ *
+ * Окно полностью прозрачное: фон рисуют только сами блоки. Масштаб и
+ * прозрачность приходят из настроек клиента через CSS-переменные.
+ */
+
+:root {
+  color-scheme: dark;
+  --hud-scale: 1;
+  --hud-opacity: 0.92;
+  --hud-panel: rgba(9, 14, 20, 0.72);
+  --hud-border: rgba(255, 255, 255, 0.12);
+  --hud-text: rgba(238, 244, 252, 0.95);
+  --hud-muted: rgba(190, 204, 220, 0.72);
+  --hud-accent: #4c8dff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  font-size: 15px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.hud {
+  position: absolute;
+  inset: 0;
+  opacity: var(--hud-opacity);
+  pointer-events: none;
+  font-size: calc(15px * var(--hud-scale));
+}
+
+.hidden {
+  display: none !important;
+}
+
+.hud-block {
+  position: absolute;
+  min-width: calc(160px * var(--hud-scale));
+  max-width: calc(280px * var(--hud-scale));
+  padding: calc(8px * var(--hud-scale)) calc(10px * var(--hud-scale));
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-border);
+  border-radius: calc(8px * var(--hud-scale));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  animation: hud-fade calc(180ms) ease-out;
+}
+
+.hud-nearby {
+  top: calc(18px * var(--hud-scale));
+  left: calc(18px * var(--hud-scale));
+}
+
+.hud-radio {
+  top: calc(18px * var(--hud-scale));
+  right: calc(18px * var(--hud-scale));
+}
+
+.hud-title {
+  margin-bottom: calc(6px * var(--hud-scale));
+  font-size: calc(11px * var(--hud-scale));
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hud-muted);
+}
+
+.hud-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--hud-scale));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hud-list li {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--hud-scale));
+  min-width: 0;
+  color: var(--hud-text);
+  animation: hud-fade calc(160ms) ease-out;
+}
+
+.hud-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+/* Заглушка пустого списка: блок виден, но данных нет. */
+.hud-list .hud-empty {
+  color: var(--hud-muted);
+  font-size: calc(13px * var(--hud-scale));
+  font-style: italic;
+}
+
+.hud-distance {
+  flex: none;
+  color: var(--hud-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: calc(13px * var(--hud-scale));
+}
+
+.hud-dot {
+  flex: none;
+  width: calc(8px * var(--hud-scale));
+  height: calc(8px * var(--hud-scale));
+  border-radius: 50%;
+  background: var(--hud-accent);
+  box-shadow: 0 0 8px var(--hud-accent);
+}
+
+.hud-radio-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(20px * var(--hud-scale));
+  height: calc(20px * var(--hud-scale));
+  border-radius: calc(5px * var(--hud-scale));
+  background: var(--channel-color, var(--hud-accent));
+  color: #08111d;
+  font-size: calc(12px * var(--hud-scale));
+  font-weight: 800;
+  box-shadow: 0 0 10px var(--channel-color, var(--hud-accent));
+}
+
+.hud-channel {
+  flex: none;
+  max-width: calc(96px * var(--hud-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--hud-scale));
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--channel-color, var(--hud-accent));
+}
+
+.hud-current {
+  position: absolute;
+  right: calc(18px * var(--hud-scale));
+  bottom: calc(18px * var(--hud-scale));
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--hud-scale));
+  padding: calc(8px * var(--hud-scale)) calc(12px * var(--hud-scale));
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-border);
+  border-left: calc(5px * var(--hud-scale)) solid var(--channel-color, var(--hud-accent));
+  border-radius: calc(8px * var(--hud-scale));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  animation: hud-fade calc(180ms) ease-out;
+}
+
+.hud-current-bar {
+  flex: none;
+  width: calc(9px * var(--hud-scale));
+  height: calc(34px * var(--hud-scale));
+  border-radius: calc(4px * var(--hud-scale));
+  background: var(--channel-color, var(--hud-accent));
+  box-shadow: 0 0 12px var(--channel-color, var(--hud-accent));
+}
+
+.hud-current-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hud-current-label {
+  font-size: calc(10px * var(--hud-scale));
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hud-muted);
+}
+
+.hud-current-name {
+  max-width: calc(240px * var(--hud-scale));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hud-text);
+  font-size: calc(16px * var(--hud-scale));
+  font-weight: 700;
+}
+
+.hud-current-short {
+  flex: none;
+  padding: calc(3px * var(--hud-scale)) calc(8px * var(--hud-scale));
+  border-radius: calc(5px * var(--hud-scale));
+  background: var(--channel-color, var(--hud-accent));
+  color: #08111d;
+  font-size: calc(11px * var(--hud-scale));
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+/*
+ * Лампочка передачи. В покое — тёмный кружок, при удержании клавиши рации
+ * загорается красным и пульсирует: состояние видно боковым зрением в игре.
+ */
+.hud-ptt-lamp {
+  flex: none;
+  width: calc(12px * var(--hud-scale));
+  height: calc(12px * var(--hud-scale));
+  margin-left: calc(4px * var(--hud-scale));
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.6);
+  transition: box-shadow 120ms ease-out;
+}
+
+.hud-ptt-lamp.is-active {
+  background: #ff3b3b;
+  border-color: #ff8a8a;
+  box-shadow: 0 0 10px rgba(255, 59, 59, 0.9), 0 0 20px rgba(255, 59, 59, 0.45);
+  animation: hud-ptt-pulse 900ms ease-in-out infinite;
+}
+
+@keyframes hud-ptt-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Неактивная рация: приглушённая полоса вместо цвета канала. */
+.hud-current.is-muted {
+  border-left-color: var(--hud-border);
+}
+
+.hud-current.is-muted .hud-current-bar {
+  background: var(--hud-border);
+  box-shadow: none;
+}
+
+.hud-current.is-muted .hud-current-name {
+  color: var(--hud-muted);
+  font-weight: 600;
+}
+
+@keyframes hud-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}

@@ -26,6 +26,62 @@ const GAIN_SMOOTHING_SECONDS = 0.02;
 const HIGHPASS_FREQUENCY_HZ = 80;
 
 /**
+ * Радиоэффект исходящего радиопотока.
+ *
+ * Полоса 320–3000 Гц повторяет узкополосный канал рации, подъём на 1800 Гц
+ * добавляет разборчивости, а компрессор выравнивает громкость: слушатели
+ * получают уже обработанный голос, независимо от их настроек.
+ */
+const RADIO_HIGHPASS_HZ = 320;
+const RADIO_LOWPASS_HZ = 3000;
+const RADIO_PRESENCE_HZ = 1800;
+const RADIO_PRESENCE_GAIN_DB = 5;
+const RADIO_COMPRESSOR_THRESHOLD_DB = -24;
+const RADIO_COMPRESSOR_RATIO = 6;
+const RADIO_COMPRESSOR_ATTACK_S = 0.003;
+const RADIO_COMPRESSOR_RELEASE_S = 0.15;
+
+/** Пути к звукам рации относительно `renderer/index.html`. */
+const RADIO_START_TONE_SRC = 'assets/audio/radio_start.mp3';
+const RADIO_END_TONE_SOURCES = Object.freeze([
+  'assets/audio/radio_end_1.wav',
+  'assets/audio/radio_end_2.wav',
+]);
+
+/** Громкость звуков рации по умолчанию. */
+const DEFAULT_EFFECTS_VOLUME = 0.6;
+
+/**
+ * Параметры плавного затухания голоса по расстоянию.
+ *
+ * Громкость не переключается ступенькой: каждый шаг таймера приближает
+ * текущее значение к целевому. 50 мс достаточно для плавности на слух
+ * и почти не нагружает основной поток.
+ */
+const FADE_TICK_MS = 50;
+const FADE_APPROACH = 0.25;
+
+/**
+ * Громкость голоса по расстоянию: 1 — вплотную, 0 — на границе слышимости.
+ *
+ * Квадратичная кривая звучит естественнее линейной: рядом голос остаётся
+ * громким, а к границе затухает мягко.
+ *
+ * @param {number} distance Метры.
+ * @param {number} maxDistance Метры.
+ * @returns {number}
+ */
+function proximityFade(distance, maxDistance) {
+  if (!(maxDistance > 0) || !Number.isFinite(distance)) {
+    return 1;
+  }
+
+  const ratio = Math.min(1, Math.max(0, distance / maxDistance));
+
+  return 1 - ratio * ratio;
+}
+
+/**
  * Значение `contentHint` для микрофонных треков.
  *
  * Подсказывает кодеку, что передаётся речь: Opus и WebRTC выбирают более
@@ -72,17 +128,40 @@ export class AudioEngine {
     this.inputGain = null;
     this.proximityGain = null;
     this.radioGain = null;
+    /** Узлы радиоэффекта исходящего радиопотока. */
+    this.radioHighpass = null;
+    this.radioPresence = null;
+    this.radioLowpass = null;
+    this.radioCompressor = null;
     this.proximityDestination = null;
     this.radioDestination = null;
     this.analyser = null;
     this.analyserBuffer = null;
 
-    /** @type {Map<string, {element: HTMLAudioElement, source: string}>} */
+    /** @type {Set<HTMLAudioElement>} Проигрыватели звуков рации. */
+    this.tonePlayers = new Set();
+    this.toneIndex = 0;
+
+    /** @type {Map<string, {element: HTMLAudioElement, source: string, robloxId: string|null, distance: number|null, fade: number}>} */
     this.consumers = new Map();
+
+    this.fadeTimer = null;
+    this.proximityMaxDistance = 30;
+    /**
+     * Последняя карта расстояний «Roblox ID → метры».
+     *
+     * Нужна на случай, когда `server.proximity.state` пришёл раньше, чем
+     * `server.voice.consumerCreated`: новый поток сразу получит правильную
+     * громкость, а не останется беззвучным до следующего обновления.
+     *
+     * @type {Map<string, number>}
+     */
+    this.proximityDistances = new Map();
 
     this.muted = false;
     this.inputVolume = 1;
     this.outputVolume = 1;
+    this.effectsVolume = DEFAULT_EFFECTS_VOLUME;
     this.outputDeviceId = '';
     this.micMode = 'open';
     this.proximityPttActive = true;
@@ -165,6 +244,29 @@ export class AudioEngine {
     this.proximityDestination = this.context.createMediaStreamDestination();
     this.radioDestination = this.context.createMediaStreamDestination();
 
+    this.radioHighpass = this.context.createBiquadFilter();
+    this.radioHighpass.type = 'highpass';
+    this.radioHighpass.frequency.value = RADIO_HIGHPASS_HZ;
+    this.radioHighpass.Q.value = 0.7;
+
+    this.radioPresence = this.context.createBiquadFilter();
+    this.radioPresence.type = 'peaking';
+    this.radioPresence.frequency.value = RADIO_PRESENCE_HZ;
+    this.radioPresence.Q.value = 1;
+    this.radioPresence.gain.value = RADIO_PRESENCE_GAIN_DB;
+
+    this.radioLowpass = this.context.createBiquadFilter();
+    this.radioLowpass.type = 'lowpass';
+    this.radioLowpass.frequency.value = RADIO_LOWPASS_HZ;
+    this.radioLowpass.Q.value = 0.7;
+
+    this.radioCompressor = this.context.createDynamicsCompressor();
+    this.radioCompressor.threshold.value = RADIO_COMPRESSOR_THRESHOLD_DB;
+    this.radioCompressor.knee.value = 18;
+    this.radioCompressor.ratio.value = RADIO_COMPRESSOR_RATIO;
+    this.radioCompressor.attack.value = RADIO_COMPRESSOR_ATTACK_S;
+    this.radioCompressor.release.value = RADIO_COMPRESSOR_RELEASE_S;
+
     this.analyser = this.context.createAnalyser();
     this.analyser.fftSize = 1024;
     this.analyser.smoothingTimeConstant = 0.4;
@@ -177,7 +279,13 @@ export class AudioEngine {
     this.inputGain.connect(this.proximityGain);
     this.proximityGain.connect(this.proximityDestination);
 
-    this.inputGain.connect(this.radioGain);
+    // Радиопоток проходит через полосовой фильтр и компрессор: слушатели
+    // слышат «рацию», а не чистый микрофон, независимо от их настроек.
+    this.inputGain.connect(this.radioHighpass);
+    this.radioHighpass.connect(this.radioPresence);
+    this.radioPresence.connect(this.radioLowpass);
+    this.radioLowpass.connect(this.radioCompressor);
+    this.radioCompressor.connect(this.radioGain);
     this.radioGain.connect(this.radioDestination);
 
     this.inputGain.gain.value = 1;
@@ -312,6 +420,75 @@ export class AudioEngine {
   }
 
   /**
+   * Громкость звуков рации (щелчки начала и конца передачи).
+   *
+   * @param {number} volume 0..1
+   */
+  setEffectsVolume(volume) {
+    this.effectsVolume = Number.isFinite(volume)
+      ? Math.min(1, Math.max(0, volume))
+      : DEFAULT_EFFECTS_VOLUME;
+
+    for (const element of this.tonePlayers) {
+      element.volume = this.effectsVolume;
+    }
+  }
+
+  /**
+   * Проигрывает звук начала или конца радиопередачи.
+   *
+   * Звук не входит в голосовой поток: сервер присылает событие, а клиент
+   * проигрывает его локально с громкостью эффектов и на выбранном устройстве.
+   *
+   * @param {'start'|'end'} kind
+   */
+  playRadioTone(kind) {
+    if (this.effectsVolume <= 0) {
+      return;
+    }
+
+    const source =
+      kind === 'start'
+        ? RADIO_START_TONE_SRC
+        : RADIO_END_TONE_SOURCES[this.toneIndex++ % RADIO_END_TONE_SOURCES.length];
+
+    const element = document.createElement('audio');
+
+    element.src = source;
+    element.preload = 'auto';
+    element.volume = this.effectsVolume;
+    element.dataset.radioTone = kind === 'start' ? 'start' : 'end';
+
+    if (this.outputDeviceId !== '' && typeof element.setSinkId === 'function') {
+      element.setSinkId(this.outputDeviceId).catch(() => {});
+    }
+
+    const cleanup = () => {
+      if (!this.tonePlayers.delete(element)) {
+        return;
+      }
+
+      element.pause();
+      element.removeAttribute('src');
+      element.remove();
+    };
+
+    element.addEventListener('ended', cleanup, { once: true });
+    element.addEventListener('error', cleanup, { once: true });
+
+    this.tonePlayers.add(element);
+    document.body.appendChild(element);
+
+    const playResult = element.play();
+
+    if (playResult && typeof playResult.catch === 'function') {
+      playResult.catch(() => {
+        cleanup();
+      });
+    }
+  }
+
+  /**
    * @param {boolean} enabled Приглушать входящий proximity при радио.
    */
   setIncomingDucking(enabled) {
@@ -336,8 +513,13 @@ export class AudioEngine {
   async setOutputDevice(deviceId) {
     this.outputDeviceId = typeof deviceId === 'string' ? deviceId : '';
 
+    const targets = [
+      ...[...this.consumers.values()].map(({ element }) => element),
+      ...this.tonePlayers,
+    ];
+
     await Promise.all(
-      [...this.consumers.values()].map(async ({ element }) => {
+      targets.map(async (element) => {
         if (typeof element.setSinkId !== 'function') {
           return;
         }
@@ -354,17 +536,32 @@ export class AudioEngine {
   /**
    * Подключает входящий голосовой поток к выводу.
    *
-   * @param {{consumerId: string, track: MediaStreamTrack, source: string}} options
+   * @param {{consumerId: string, track: MediaStreamTrack, source: string, robloxId?: string|null}} options
    */
-  attachConsumer({ consumerId, track, source }) {
+  attachConsumer({ consumerId, track, source, robloxId = null }) {
     this.detachConsumer(consumerId);
 
     const element = document.createElement('audio');
+    const playerId = typeof robloxId === 'string' ? robloxId : null;
+    const knownDistance =
+      source === 'proximity' && playerId !== null
+        ? this.proximityDistances.get(playerId)
+        : undefined;
+
+    const entry = {
+      element,
+      source,
+      robloxId: playerId,
+      distance: Number.isFinite(knownDistance) ? knownDistance : null,
+      // Proximity начинается с нуля и плавно набирает громкость, чтобы
+      // появление нового игрока не давало щелчка. Радио всегда слышно сразу.
+      fade: source === 'proximity' ? 0 : 1,
+    };
 
     element.autoplay = true;
     element.dataset.consumerId = consumerId;
     element.srcObject = new MediaStream([track]);
-    element.volume = this.#elementVolume(source);
+    element.volume = this.#elementVolume(entry);
 
     if (this.outputDeviceId !== '' && typeof element.setSinkId === 'function') {
       element.setSinkId(this.outputDeviceId).catch(() => {});
@@ -380,12 +577,49 @@ export class AudioEngine {
       });
     }
 
-    this.consumers.set(consumerId, { element, source });
+    this.consumers.set(consumerId, entry);
 
     if (source === 'radio') {
       this.radioReceiving = true;
       this.#applyIncomingVolumes();
+    } else {
+      this.#startFadeLoop();
     }
+  }
+
+  /**
+   * Обновляет расстояние до соседей для плавного затухания proximity-голоса.
+   *
+   * @param {Map<string, number>} distances Roblox ID → метры.
+   * @param {number|null} maxDistance Дистанция слышимости с сервера.
+   */
+  setProximityDistances(distances, maxDistance = null) {
+    if (Number.isFinite(maxDistance) && maxDistance > 0) {
+      this.proximityMaxDistance = maxDistance;
+    }
+
+    this.proximityDistances = new Map();
+
+    if (distances instanceof Map) {
+      for (const [robloxId, value] of distances) {
+        if (typeof robloxId === 'string' && Number.isFinite(value)) {
+          this.proximityDistances.set(robloxId, value);
+        }
+      }
+    }
+
+    for (const entry of this.consumers.values()) {
+      if (entry.source !== 'proximity') {
+        continue;
+      }
+
+      const distance =
+        entry.robloxId === null ? undefined : this.proximityDistances.get(entry.robloxId);
+
+      entry.distance = Number.isFinite(distance) ? distance : null;
+    }
+
+    this.#startFadeLoop();
   }
 
   /**
@@ -409,6 +643,14 @@ export class AudioEngine {
       if (!stillReceiving) {
         this.radioReceiving = false;
         this.#applyIncomingVolumes();
+      }
+    } else {
+      const stillProximity = [...this.consumers.values()].some(
+        (item) => item.source === 'proximity',
+      );
+
+      if (!stillProximity) {
+        this.#stopFadeLoop();
       }
     }
   }
@@ -446,13 +688,26 @@ export class AudioEngine {
 
   /** Освобождает микрофон, аудиоконтекст и элементы вывода. */
   async dispose() {
+    this.#stopFadeLoop();
     this.detachAllConsumers();
+
+    for (const element of [...this.tonePlayers]) {
+      element.pause();
+      element.removeAttribute('src');
+      element.remove();
+    }
+
+    this.tonePlayers.clear();
 
     this.source?.disconnect();
     this.highpass?.disconnect();
     this.inputGain?.disconnect();
     this.proximityGain?.disconnect();
     this.radioGain?.disconnect();
+    this.radioHighpass?.disconnect();
+    this.radioPresence?.disconnect();
+    this.radioLowpass?.disconnect();
+    this.radioCompressor?.disconnect();
     this.analyser?.disconnect();
 
     for (const node of [this.proximityDestination, this.radioDestination]) {
@@ -476,6 +731,10 @@ export class AudioEngine {
     this.inputGain = null;
     this.proximityGain = null;
     this.radioGain = null;
+    this.radioHighpass = null;
+    this.radioPresence = null;
+    this.radioLowpass = null;
+    this.radioCompressor = null;
     this.proximityDestination = null;
     this.radioDestination = null;
     this.analyser = null;
@@ -514,21 +773,76 @@ export class AudioEngine {
   }
 
   /**
-   * @param {string} source
+   * @param {{source: string, fade: number}} entry
    * @returns {number}
    */
-  #elementVolume(source) {
+  #elementVolume(entry) {
     const duck =
-      source === 'proximity' && this.duckIncoming && (this.radioTransmitting || this.radioReceiving)
+      entry.source === 'proximity' &&
+      this.duckIncoming &&
+      (this.radioTransmitting || this.radioReceiving)
         ? DUCK_LEVEL
         : 1;
 
-    return Math.min(1, Math.max(0, this.outputVolume * duck));
+    const fade = entry.source === 'proximity' ? entry.fade : 1;
+
+    return Math.min(1, Math.max(0, this.outputVolume * duck * fade));
   }
 
   #applyIncomingVolumes() {
-    for (const { element, source } of this.consumers.values()) {
-      element.volume = this.#elementVolume(source);
+    for (const entry of this.consumers.values()) {
+      entry.element.volume = this.#elementVolume(entry);
+    }
+  }
+
+  /** Запускает таймер плавного изменения громкости proximity-потоков. */
+  #startFadeLoop() {
+    if (this.fadeTimer !== null) {
+      return;
+    }
+
+    this.fadeTimer = setInterval(() => {
+      this.#tickFade();
+    }, FADE_TICK_MS);
+  }
+
+  #stopFadeLoop() {
+    if (this.fadeTimer !== null) {
+      clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+  }
+
+  /** Один шаг приближения текущей громкости к целевой. */
+  #tickFade() {
+    let active = false;
+
+    for (const entry of this.consumers.values()) {
+      if (entry.source !== 'proximity') {
+        continue;
+      }
+
+      const target =
+        entry.distance === null
+          ? 0
+          : proximityFade(entry.distance, this.proximityMaxDistance);
+
+      if (Math.abs(target - entry.fade) > 0.002) {
+        entry.fade += (target - entry.fade) * FADE_APPROACH;
+        active = true;
+      } else {
+        entry.fade = target;
+      }
+
+      const volume = this.#elementVolume(entry);
+
+      if (entry.element.volume !== volume) {
+        entry.element.volume = volume;
+      }
+    }
+
+    if (!active) {
+      this.#stopFadeLoop();
     }
   }
 }

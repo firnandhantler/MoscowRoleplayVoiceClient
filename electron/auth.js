@@ -26,6 +26,12 @@ const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const COOKIE_LOOKUP_ATTEMPTS = 6;
 const COOKIE_LOOKUP_DELAY_MS = 200;
 
+/**
+ * Запасной срок жизни cookie, если сервер не передал expiresAt.
+ * Совпадает с абсолютным сроком серверной сессии (30 дней).
+ */
+const DEFAULT_COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** Путь возврата. Совпадает с проверкой на сервере. */
 const CALLBACK_PATH = '/mrv-auth/callback';
 
@@ -134,6 +140,7 @@ class AuthManager {
     this.user = null;
     this.expiresAt = null;
     this.authEnabled = null;
+    this.bugReportsEnabled = false;
     this.lastError = null;
     /** Пометка о выполняющемся входе, чтобы не открыть два браузера. */
     this.loginInProgress = false;
@@ -148,6 +155,7 @@ class AuthManager {
       user: this.user,
       expiresAt: this.expiresAt,
       authEnabled: this.authEnabled,
+      bugReportsEnabled: this.bugReportsEnabled,
       serverUrl: this.config.serverUrl,
       error: this.lastError,
     };
@@ -172,12 +180,23 @@ class AuthManager {
         this.#clear();
       } else {
         await this.#applyToken(token);
+
+        // Продлеваем постоянную cookie, чтобы она не исчезла раньше серверной
+        // сессии. Иначе после перезапуска или обновления пришлось бы входить заново.
+        await this.#storeSessionCookie(token);
       }
     } catch (err) {
       this.lastError = {
         code: err?.code ?? 'auth_restore_failed',
         message: err instanceof Error ? err.message : 'Не удалось проверить сессию.',
       };
+
+      // Недействительную cookie нужно удалить, иначе клиент будет пытаться
+      // восстановить мёртвую сессию при каждом запуске.
+      if (err?.code === 'not_authenticated') {
+        await this.#removeSessionCookie();
+      }
+
       this.#clear();
     }
 
@@ -204,6 +223,7 @@ class AuthManager {
     }
 
     this.authEnabled = response.data.authEnabled === true;
+    this.bugReportsEnabled = response.data.bugReportsEnabled === true;
     this.lastError =
       this.authEnabled === false
         ? {
@@ -518,10 +538,21 @@ class AuthManager {
   /**
    * Сохраняет токен в изолированную cookie-сессию, чтобы вход пережил перезапуск.
    *
+   * Cookie постоянная: срок берётся из ответа сервера (/auth/session), чтобы
+   * клиентская cookie не жила дольше серверной сессии. Если сервер не передал
+   * срок, используется запасной TTL.
+   *
    * @param {string} token
    * @returns {Promise<void>}
    */
   async #storeSessionCookie(token) {
+    const serverExpiry =
+      typeof this.expiresAt === 'string' ? Date.parse(this.expiresAt) : Number.NaN;
+    const expirationDate =
+      Number.isFinite(serverExpiry) && serverExpiry > Date.now()
+        ? Math.floor(serverExpiry / 1000)
+        : Math.floor((Date.now() + DEFAULT_COOKIE_TTL_MS) / 1000);
+
     try {
       await this.authSession.cookies.set({
         url: this.config.serverUrl,
@@ -531,10 +562,24 @@ class AuthManager {
         httpOnly: true,
         secure: this.config.serverUrl.startsWith('https:'),
         sameSite: 'lax',
+        expirationDate,
       });
     } catch {
       // Cookie нужна только для восстановления после перезапуска:
       // текущая сессия уже работает через заголовок Authorization.
+    }
+  }
+
+  /**
+   * Удаляет сохранённую cookie сессии.
+   *
+   * @returns {Promise<void>}
+   */
+  async #removeSessionCookie() {
+    try {
+      await this.authSession.cookies.remove(this.config.serverUrl, SESSION_COOKIE_NAME);
+    } catch {
+      // Cookie могла отсутствовать.
     }
   }
 
@@ -556,6 +601,7 @@ class AuthManager {
     }
 
     this.authEnabled = response.data.authEnabled === true;
+    this.bugReportsEnabled = response.data.bugReportsEnabled === true;
 
     if (response.data.authenticated !== true) {
       throw new AuthError(
@@ -594,11 +640,7 @@ class AuthManager {
       }
     }
 
-    try {
-      await this.authSession.cookies.remove(this.config.serverUrl, SESSION_COOKIE_NAME);
-    } catch {
-      // Cookie могла отсутствовать.
-    }
+    await this.#removeSessionCookie();
 
     this.#emit();
 
@@ -642,6 +684,7 @@ class AuthManager {
     this.token = null;
     this.user = null;
     this.expiresAt = null;
+    this.bugReportsEnabled = false;
   }
 
   /** Сообщает об изменении авторизации. */

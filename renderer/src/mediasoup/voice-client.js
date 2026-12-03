@@ -383,6 +383,7 @@ export class VoiceClient {
       consumerId: message.consumerId,
       track: consumer.track,
       source: message.source,
+      robloxId: message.peer?.robloxId ?? null,
     });
 
     this.onEvent?.({

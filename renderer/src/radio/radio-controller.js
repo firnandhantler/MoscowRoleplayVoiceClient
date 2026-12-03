@@ -1,12 +1,18 @@
 /**
  * Радиосвязь на клиенте.
  *
- * Режим both-dual: proximity и радио работают одновременно. Клиент лишь
- * отправляет запросы; право на канал, занятость канала и маршрутизацию
- * голоса проверяет сервер по ролям Discord.
+ * Режим both-dual: proximity и радио работают одновременно. Пользователь не
+ * «входит» в рацию: сервер после авторизации сам выдаёт доступные рации и
+ * назначает первую активной. Клиент лишь просит переключить рацию, изменить
+ * прослушивание или создать смежную рацию — все права проверяет сервер.
  */
 
-import { ClientMessageType, ServerMessageType } from '../signaling/protocol.js';
+import {
+  ClientMessageType,
+  MAX_COMBINED_SOURCES,
+  MIN_COMBINED_SOURCES,
+  ServerMessageType,
+} from '../signaling/protocol.js';
 
 export class RadioController {
   /**
@@ -24,17 +30,23 @@ export class RadioController {
     this.onError = onError;
 
     this.enabled = false;
-    this.channels = [];
-    this.joinedChannelId = null;
+    this.accessResolved = false;
+    this.accessError = false;
+    this.dispatcher = false;
+    this.canCreateCombined = false;
+    this.maxSlots = 9;
+    this.radios = [];
+    this.activeId = null;
+    this.listening = [];
     this.transmitting = false;
     this.speaker = null;
-    this.pending = false;
     this.selfUserId = null;
+    this.pending = false;
   }
 
   /**
    * Запоминает идентификатор текущего пользователя, чтобы не показывать
-   * его самого как «говорящего» в списке участников.
+   * его самого как «говорящего».
    *
    * @param {string|null} userId
    */
@@ -43,37 +55,70 @@ export class RadioController {
   }
 
   /** @returns {object|null} */
-  get joinedChannel() {
-    return this.channels.find((channel) => channel.id === this.joinedChannelId) ?? null;
+  get activeRadio() {
+    return this.radios.find((radio) => radio.id === this.activeId) ?? null;
   }
 
   /**
    * Применяет состояние, полученное от сервера.
    *
-   * @param {{enabled: boolean, channels: object[]}} state
+   * @param {object} state
    */
   setState(state) {
     if (typeof state !== 'object' || state === null) {
       return;
     }
 
-    this.enabled = state.enabled === true;
-    this.channels = Array.isArray(state.channels) ? state.channels : [];
+    const nextActiveId = typeof state.activeId === 'string' ? state.activeId : null;
 
-    const joined = this.channels.find((channel) => channel.joined === true) ?? null;
-    const nextJoinedId = joined === null ? null : joined.id;
-
-    if (nextJoinedId !== this.joinedChannelId) {
-      // Сервер — источник истины: если канал сменился, передача прекращена.
+    // Сервер — источник истины: если активная рация сменилась (например,
+    // закончился доступ или удалена смежная рация), передача прекращается.
+    if (this.transmitting && nextActiveId !== this.activeId) {
       this.stopLocalTransmission();
     }
 
-    this.joinedChannelId = nextJoinedId;
+    this.enabled = state.enabled === true;
+    this.accessResolved = state.accessResolved === true;
+    this.accessError = state.accessError === true;
+    this.dispatcher = state.dispatcher === true;
+    this.canCreateCombined = state.canCreateCombined === true;
+    this.maxSlots = Number.isSafeInteger(state.maxSlots) ? state.maxSlots : 9;
+    this.radios = Array.isArray(state.radios) ? state.radios : [];
+    this.activeId = nextActiveId;
+    this.listening = Array.isArray(state.listening)
+      ? state.listening.filter((channelId) => typeof channelId === 'string')
+      : [];
+
+    // Говорящий мог закончить передачу, пока шло обновление состояния.
+    if (this.speaker !== null) {
+      const radio = this.radios.find((entry) => entry.id === this.speaker.channelId);
+      const stillSpeaking =
+        radio?.speaker && radio.speaker.userId === this.speaker.userId;
+
+      if (!stillSpeaking) {
+        this.speaker = null;
+      }
+    }
+
+    if (this.speaker === null) {
+      const radio = this.radios.find(
+        (entry) => entry.speaker && entry.listening === true,
+      );
+
+      if (radio) {
+        this.speaker = {
+          channelId: radio.id,
+          userId: radio.speaker.userId,
+          name: radio.speaker.name,
+        };
+      }
+    }
+
     this.#emit();
   }
 
   /**
-   * Обрабатывает событие начала/завершения передачи в канале.
+   * Обрабатывает событие начала/завершения передачи в рации.
    *
    * @param {{channelId: string, speakerUserId: string, speakerName: string, active: boolean}} event
    */
@@ -82,14 +127,17 @@ export class RadioController {
       return;
     }
 
-    if (event.active === true) {
-      // Собственная передача отображается отдельным индикатором, а не строкой
-      // «говорит такой-то участник».
-      this.speaker =
-        event.speakerUserId === this.selfUserId
-          ? null
-          : { channelId: event.channelId, name: event.speakerName };
-    } else if (this.speaker !== null && this.speaker.channelId === event.channelId) {
+    if (event.active === true && event.speakerUserId !== this.selfUserId) {
+      this.speaker = {
+        channelId: event.channelId,
+        userId: event.speakerUserId,
+        name: event.speakerName,
+      };
+    } else if (
+      event.active !== true &&
+      this.speaker !== null &&
+      this.speaker.channelId === event.channelId
+    ) {
       this.speaker = null;
     }
 
@@ -97,61 +145,135 @@ export class RadioController {
   }
 
   /**
-   * Входит в радиоканал.
+   * Переключает активную рацию.
    *
    * @param {string} channelId
    * @returns {Promise<void>}
    */
-  async join(channelId) {
-    if (this.pending || this.joinedChannelId !== null) {
+  async select(channelId) {
+    if (typeof channelId !== 'string' || channelId === this.activeId) {
       return;
     }
 
-    this.pending = true;
-
-    try {
-      // Сервер подтверждает вход сообщением server.radio.state с тем же id.
-      await this.signaling.request(
-        ClientMessageType.RADIO_JOIN,
-        { channelId },
-        [ServerMessageType.RADIO_STATE],
-      );
-    } finally {
-      this.pending = false;
-    }
+    await this.#radioRequest(ClientMessageType.RADIO_SELECT, { channelId });
   }
 
   /**
-   * Покидает текущий радиоканал.
+   * Переключает рацию на следующую по порядку слотов.
    *
    * @returns {Promise<void>}
    */
-  async leave() {
-    if (this.joinedChannelId === null) {
+  async selectNext() {
+    const slotRadios = this.radios.filter((radio) => radio.slot !== null);
+
+    if (slotRadios.length < 2) {
       return;
     }
 
-    const channelId = this.joinedChannelId;
+    const index = slotRadios.findIndex((radio) => radio.id === this.activeId);
+    const next = slotRadios[(index + 1) % slotRadios.length];
 
-    this.stopLocalTransmission();
-    await this.signaling.request(
-      ClientMessageType.RADIO_LEAVE,
-      { channelId },
-      [ServerMessageType.RADIO_STATE],
-    );
+    if (next && next.id !== this.activeId) {
+      await this.select(next.id);
+    }
   }
 
   /**
-   * Начинает радиопередачу.
+   * Включает или выключает прослушивание рации (режим диспетчера).
+   *
+   * @param {string} channelId
+   * @param {boolean} listening
+   * @returns {Promise<void>}
+   */
+  async setListening(channelId, listening) {
+    await this.#radioRequest(ClientMessageType.RADIO_LISTEN, {
+      channelId,
+      listening: listening === true,
+    });
+  }
+
+  /**
+   * Создаёт смежную рацию из доступных каналов.
+   *
+   * @param {string[]} sourceIds
+   * @param {string|null} name
+   * @param {string|null} color Цвет HUD в формате `#RRGGBB`.
+   * @returns {Promise<void>}
+   */
+  async createCombined(sourceIds, name = null, color = null) {
+    const unique = [
+      ...new Set(Array.isArray(sourceIds) ? sourceIds.filter((id) => typeof id === 'string') : []),
+    ];
+
+    if (unique.length < MIN_COMBINED_SOURCES || unique.length > MAX_COMBINED_SOURCES) {
+      this.onError?.({
+        code: 'radio_combined_sources',
+        message: `Выберите от ${MIN_COMBINED_SOURCES} до ${MAX_COMBINED_SOURCES} раций.`,
+      });
+      return;
+    }
+
+    const data = { sourceIds: unique };
+
+    if (typeof name === 'string' && name.trim() !== '') {
+      data.name = name.trim();
+    }
+
+    if (typeof color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(color)) {
+      data.color = color.toUpperCase();
+    }
+
+    await this.#radioRequest(ClientMessageType.RADIO_CREATE_COMBINED, data);
+  }
+
+  /**
+   * Меняет цвет рации в HUD (доступно лидерам подразделений).
+   *
+   * @param {string} channelId
+   * @param {string} color
+   * @returns {Promise<void>}
+   */
+  async setColor(channelId, color) {
+    if (typeof channelId !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(color ?? '')) {
+      return;
+    }
+
+    await this.#radioRequest(ClientMessageType.RADIO_SET_COLOR, {
+      channelId,
+      color: color.toUpperCase(),
+    });
+  }
+
+  /**
+   * Удаляет свою смежную рацию.
+   *
+   * @param {string} channelId
+   * @returns {Promise<void>}
+   */
+  async deleteCombined(channelId) {
+    await this.#radioRequest(ClientMessageType.RADIO_DELETE_COMBINED, { channelId });
+  }
+
+  /**
+   * Пересчитывает доступ к рациям по ролям Discord.
+   *
+   * @returns {Promise<void>}
+   */
+  async refresh() {
+    await this.#radioRequest(ClientMessageType.RADIO_REFRESH, {});
+  }
+
+  /**
+   * Начинает радиопередачу в активной рации.
    *
    * @returns {Promise<void>}
    */
   async startTransmission() {
-    if (this.transmitting || this.joinedChannelId === null) {
+    if (this.transmitting || this.activeId === null) {
       return;
     }
 
-    const channelId = this.joinedChannelId;
+    const channelId = this.activeId;
 
     this.transmitting = true;
     this.audio.setRadioTransmitting(true);
@@ -182,7 +304,7 @@ export class RadioController {
       return;
     }
 
-    const channelId = this.joinedChannelId;
+    const channelId = this.activeId;
 
     this.stopLocalTransmission();
 
@@ -201,7 +323,7 @@ export class RadioController {
     }
   }
 
-  /** Переключает передачу (для глобальной клавиши и кнопки). */
+  /** Переключает передачу (для клавиши и кнопки). */
   async toggleTransmission() {
     if (this.transmitting) {
       await this.stopTransmission();
@@ -225,17 +347,60 @@ export class RadioController {
   reset() {
     this.stopLocalTransmission();
     this.enabled = false;
-    this.channels = [];
-    this.joinedChannelId = null;
+    this.accessResolved = false;
+    this.accessError = false;
+    this.dispatcher = false;
+    this.canCreateCombined = false;
+    this.maxSlots = 9;
+    this.radios = [];
+    this.activeId = null;
+    this.listening = [];
     this.speaker = null;
+    this.pending = false;
     this.#emit();
+  }
+
+  /**
+   * Отправляет радиозапрос и применяет присланное состояние.
+   *
+   * @param {string} type
+   * @param {object} data
+   * @returns {Promise<void>}
+   */
+  async #radioRequest(type, data) {
+    if (this.pending) {
+      return;
+    }
+
+    this.pending = true;
+
+    try {
+      const state = await this.signaling.request(type, data, [
+        ServerMessageType.RADIO_STATE,
+      ]);
+
+      this.setState(state);
+    } catch (err) {
+      this.onError?.({
+        code: err?.code ?? 'radio_failed',
+        message: err instanceof Error ? err.message : 'Не удалось выполнить действие с рацией.',
+      });
+    } finally {
+      this.pending = false;
+    }
   }
 
   #emit() {
     this.onUpdate({
       enabled: this.enabled,
-      channels: this.channels,
-      joinedChannelId: this.joinedChannelId,
+      accessResolved: this.accessResolved,
+      accessError: this.accessError,
+      dispatcher: this.dispatcher,
+      canCreateCombined: this.canCreateCombined,
+      maxSlots: this.maxSlots,
+      radios: this.radios,
+      activeId: this.activeId,
+      listening: this.listening,
       transmitting: this.transmitting,
       speaker: this.speaker,
     });

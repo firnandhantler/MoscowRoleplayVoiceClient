@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MoscowRoleplay Voice HUD</title>
+    <link rel="stylesheet" href="hud.css" />
+  </head>
+  <body>
+    <div id="hud" class="hud">
+      <section id="hud-nearby" class="hud-block hud-nearby hidden">
+        <header class="hud-title">Рядом</header>
+        <ul id="nearby-list" class="hud-list"></ul>
+      </section>
+
+      <section id="hud-radio" class="hud-block hud-radio hidden">
+        <header class="hud-title">Рация</header>
+        <ul id="radio-list" class="hud-list"></ul>
+      </section>
+
+      <section id="hud-current" class="hud-current hidden">
+        <span class="hud-current-bar" aria-hidden="true"></span>
+        <span class="hud-current-text">
+          <span class="hud-current-label">Рация</span>
+          <span id="current-name" class="hud-current-name">—</span>
+        </span>
+        <span id="current-short" class="hud-current-short"></span>
+        <span id="ptt-lamp" class="hud-ptt-lamp" title="Передача" aria-hidden="true"></span>
+      </section>
+    </div>
+
+    <script src="dist/hud.js"></script>
+  </body>
+</html>

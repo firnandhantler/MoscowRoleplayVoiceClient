@@ -60,12 +60,30 @@ const api = Object.freeze({
     status: () => ipcRenderer.invoke('signal:status'),
   }),
 
+  updates: Object.freeze({
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    openRelease: () => ipcRenderer.invoke('update:open-release'),
+  }),
+
+  hud: Object.freeze({
+    update: (content) => ipcRenderer.invoke('hud:update', content),
+  }),
+
+  bugs: Object.freeze({
+    submit: (report) => ipcRenderer.invoke('bug-report:submit', report),
+  }),
+
   events: Object.freeze({
     onAuthChanged: (handler) => subscribe('auth:changed', handler),
     onSignalState: (handler) => subscribe('signal:state', handler),
     onSignalMessage: (handler) => subscribe('signal:message', handler),
     onSettingsChanged: (handler) => subscribe('settings:changed', handler),
+    onUpdateChanged: (handler) => subscribe('update:state', handler),
     onNotice: (handler) => subscribe('app:notice', handler),
+    onGlobalKey: (handler) => subscribe('keys:global', handler),
   }),
 });
 
